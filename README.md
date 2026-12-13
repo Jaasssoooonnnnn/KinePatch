@@ -10,7 +10,9 @@ A multimodal LLM checks the predicted motion against the prompt and writes a cor
 
 ## Overview
 
-For “nod three times,” the LLM can inspect skeleton previews, count head movements, and write a patch that adjusts neck rotation at three distinct moments. KinePatch applies the patch to Kimodo’s intermediate prediction, preserves the noise residual, and resumes DDIM. The LLM then reviews the result and can revise the patch.
+KinePatch gives a vision-language model the prompt, predicted poses, and motion measurements. The model writes a tensor program and repairs execution errors. KinePatch applies the correction to the predicted clean motion and resumes DDIM with the original noise residual.
+
+Each visual review compares the baseline, draft, and resumed motion. Revisions start from the same checkpoint. The [zero-shot protocol](docs/protocol.md) excludes demonstrations and task-specific controllers from the agent context.
 
 ## Why KinePatch?
 
@@ -20,14 +22,14 @@ Compared with LLM-only motion generation, KinePatch aims for more natural moveme
 - **Targeted edits.** Change specific joints or frames while Kimodo’s learned motion prior guides the remaining denoising steps.
 - **Faster iteration.** Reuse the same checkpoint to test revisions and compare each result against a same-seed baseline.
 
-The GIF uses built-in controllers. In the examples shown, the sprint reaches **7.92 m/s** versus Kimodo’s **3.38 m/s**, and the nod count goes from **0 to 3**.
+In the controller examples above, the sprint reaches **7.92 m/s** versus Kimodo’s **3.38 m/s**, and the nod count goes from **0 to 3**.
 
 ## Quick start
 
 Use Python 3.10+ with Kimodo, CUDA, and the SOMA-RP v1.2 weights and text encoder installed.
 
 ```bash
-python -m pip install -e .
+python -m pip install -e ".[agent]"
 kinepatch run --case kip --samples 4 --out runs/kip-01
 kinepatch studio --dir runs
 ```

@@ -1,48 +1,64 @@
 """Bounded image-conditioned planning. No model text is executed as host Python."""
 
 import base64
+import hashlib
 import json
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 from urllib import parse, request
 
-from .evaluate import probe
+from .evaluate import probe, save
 from .program import NAMES, Motion
+from .runtime import prepare
 
-SPEC = """You are the animation director in KinePatch, a frozen Kimodo sampler. No tools, file access or browsing.
-You receive non-instructional motion data and a user motion description. Return one JSON object only:
-{"action":"patch","reason":"what is wrong and why this changes it","code":"...","tests":[],"strength":1.0,"pick":0}.
-Inspect the skeleton sheet and numerical evidence. Blue left, orange right. Grid lines denote floor.
-In the first call diagnose the model's predicted clean pose sequence at step 65 and the unedited final.
-If already correct return action accept with empty code. Otherwise author a COMPLETE, runnable motion program.
-In a review compare the draft with the resumed result. Return accept ONLY if good; pick a valid sample
-index among the displayed ones. If poor, send patch with full revised code, or reject if unfixable.
-Every revision runs from the exact same step 65, never stack patches. If a named recipe is active, it
-runs first on every retry; your code acts on its output. Do not drop previously required changes.
-Respect ordering, count, timing, contact, handedness, amplitude. Prefer short localized changes.
-Time t is a zero-based frame, last is last index, u=t/last. 30fps. X character left, Y up, Z forward. Metres.
-Use ONLY the following Python subset, statements separated by newlines. No imports, loops, lists, indexing,
-attributes, keywords, functions or comments required. Numeric assignments and + - * /, pi, sin, cos, abs,
-clip(x,lo,hi), minimum(a,b), maximum(a,b), pulse(center,width) Gaussian, ramp(start,end) smooth 0 to 1,
-curve(frame,value,frame,value,...) shape preserving scalar keys. pos("Joint","y") current world track,
-at(track,frame) and peak(track) measured per sample. Joint names are exact, axes lowercase.
-rotate("Joint","x",degrees) rotates entire subtree about that joint around WORLD axis. Positive X leans forward.
-move(dx,dy,dz) translates the body by world deltas; retime(frame_expression) samples current tracks at rounded frames.
-ik("RightHand",X,Y,Z,poleX,poleY,poleZ,weight) world target and bend direction for hands/feet.
-Use forward and slightly outward knee poles, down/out elbow poles. Blend via weights 0..1. Never exceed reach.
-Example for TWO short bows: w=pulse(.3*last,6)+pulse(.7*last,6) then rotate("Spine1","x",32*w).
-No hidden motion vocabulary. Build the requested action explicitly. strength from .05 to 1 scales your program.
-Tests are a JSON list of up to eight [joint,origin,axis,stat,low,high,start,stop] each,
-e.g. ["RightHand","Hips","y","peaks",2,2,0,120]. Choose measurable tests in the first proposal.
-origin is joint or World. stat in min,max,range,mean,peaks; peaks count uses .09m prominence and 7-frame spacing.
-Window [start,stop) must fit the clip. Initial tests remain fixed across retries. Avoid thumb joints in tests.
+PRINCIPLES = """Preserve the model's moving pose sequence. Diagnose gaps and apply the smallest effective corrections around measured events.
+Reuse moving intervals for timing and repetition. Never freeze the source to author a new animation or script whole-body trajectories.
+Check sequence, contact, drift, balance and follow-through from each requested boundary. Review the draft and refinement across samples.
+Prefer natural motion over speed. Reject if success requires replacing the motion."""
+INTERFACE = """Read only the supplied motion data. No tools, browsing or files. Return one JSON object.
+action: patch, accept or reject. reason: short evidence-based diagnosis. pick: displayed sample index.
+For patch, supply code (full replacement string), strength (0.05 to 1), tests (list).
+Strength blends the target with the source. Use 1 for an exact time remapping. Lower values mix the two timelines.
+In reason, identify the predicted motion you retain and the events you change. Keep unaffected joints and frames free.
+Time maps are traced to the original prediction. Source collapse and sustained large edits to all limbs trigger repair.
+Sustained bilateral IK requires review. Constrain only the relevant contacts and retain free swings.
+First inspect preview and baseline. On review compare baseline, draft and refine. Accept only a displayed
+candidate satisfying the request. If rounds_left is zero, only accept or reject. Every revision restarts from the same prediction. Never stack patches.
+Use one program for the batch. No per-sample IDs. Preserve tests. Blue left, orange right.
+slide_mm measures frame-to-frame toe motion. ankle_excursion_mm is maximum horizontal travel from frame zero per foot.
+jerk95_mm measures the upper tail of third differences. Check poor samples even when counts pass.
+Units: metres, degrees, frames at 30 Hz. Y up, initially X left and Z forward.
+heading() returns facing in degrees about world Y, wrapped to [-180,180]. support() gives 1 during upright two-foot contact, 0 otherwise.
+support_windows lists [first frame,last frame,entry heading,exit heading] per two-foot interval. Evaluate sequence order and requested angle from the first relevant contact, including any extra recovery steps.
+Write a script of assignments and standalone motion commands. End with a command, without a top-level return.
+Only helper functions use a final return. Bounded for loops (range up to 32), arithmetic and comparisons are allowed.
+No imports, attributes except torch calls, indexing, strings except joint and axis names, or tensor methods.
+t is B by T, u=t/last, last is final frame index, pi. Scalars broadcast. Allowed torch operations:
+sin cos abs tanh sigmoid exp sqrt log floor ceil round sign relu zeros_like ones_like minimum maximum
+atan2 where clamp roll, and time reductions mean sum amin amax argmin argmax cumsum (dim=1, keepdim=True).
+pos(joint,axis), at(track,frame), peak(track) returns argmax, ramp(start,end), pulse(center,width),
+curve(frame0,value0,frame1,value1,...) evaluates on t automatically. Supply only scalar pairs in increasing frame order.
+Use quoted joint names and quoted axes ("x", "y", "z") for pos and all motion commands.
+Standalone commands:
+rotate(joint,axis,degrees) rotates a subtree in world space. move(dx,dy,dz) adds root displacement.
+ik(hand_or_foot,x,y,z,pole_x,pole_y,pole_z,weight) targets a world position with a bend direction.
+retime(source_frames) interpolates the current pose sequence. smooth(track,sigma_frames) filters a numeric track.
+plant(hand_or_foot,start,stop) applies IK for stationary contact over [start,stop) after other edits.
+Tests: at most eight arrays of
+[joint,reference joint or World,axis,stat,low,high,start,stop]. Half-open windows within the clip.
+min, max, mean and range are measured in metres. Use max for height.
+peaks and valleys count events within [start,stop). Supply whole-number count limits.
+For a total count use the entire clip. For a subinterval count only events in that window.
+Extrema prominence 0.09 m, separation 7 frames. No thumbs in tests.
 Joints: """ + " ".join(NAMES)
+SPEC = PRINCIPLES + "\n" + INTERFACE
 
 
-def chat(text, path, model):
+def chat(text, path, model, usage):
     url = (
         os.getenv("KINEPATCH_BASE_URL", "https://api.openai.com/v1").rstrip("/")
         + "/chat/completions"
@@ -80,10 +96,11 @@ def chat(text, path, model):
         request.Request(url, body, headers), timeout=180
     ) as r:
         answer = json.loads(r.read(2000000))
+    usage.update(answer.get("usage") or {})
     return answer["choices"][0]["message"]["content"]
 
 
-def codex(text, path, model):
+def codex(text, path, model, usage):
     exe = shutil.which("codex")
     if not exe:
         raise RuntimeError("Install and authenticate Codex CLI or select --agent api")
@@ -108,6 +125,12 @@ def codex(text, path, model):
             "features.js_repl=false",
             "-c",
             "features.apps=false",
+            "-c",
+            "features.memories=false",
+            "-c",
+            "features.skill_search=false",
+            "-c",
+            "features.plugins=false",
         ]
         if model:
             cmd += ["-m", model]
@@ -132,6 +155,8 @@ def codex(text, path, model):
             event = json.loads(line)
             if event.get("type") in ("turn.failed", "error"):
                 raise RuntimeError("Codex inference failed")
+            if event.get("type") == "turn.completed":
+                usage.update(event.get("usage") or {})
             item = event.get("item")
             if item and item["type"] not in {"agent_message", "reasoning"}:
                 raise RuntimeError("Unexpected tool event")
@@ -145,9 +170,24 @@ def codex(text, path, model):
 def ask(args, text, image=None):
     if args.agent not in ("codex", "api"):
         raise ValueError("No visual backend")
-    response = (codex if args.agent == "codex" else chat)(
-        text, image, args.model
-    ).strip()
+    usage = {}
+    start = time.monotonic()
+    try:
+        response = (codex if args.agent == "codex" else chat)(
+            text, image, args.model, usage
+        ).strip()
+    finally:
+        if hasattr(args, "calls"):
+            args.calls.append(
+                dict(
+                    seconds=time.monotonic() - start,
+                    usage=usage or None,
+                    prompt_sha256=hashlib.sha256(text.encode()).hexdigest(),
+                    image_sha256=hashlib.sha256(image.read_bytes()).hexdigest()
+                    if image
+                    else None,
+                )
+            )
     if response.startswith("```"):
         response = response.split("\n", 1)[1].rsplit("```", 1)[0]
     result = json.loads(response)
@@ -170,7 +210,7 @@ def english(args):
     return value
 
 
-def validate(plan, data, allow_empty=False):
+def validate(plan, data, tensor=False):
     action = plan["action"]
     if action not in ("patch", "accept", "reject"):
         raise ValueError("Invalid action")
@@ -182,13 +222,19 @@ def validate(plan, data, allow_empty=False):
     strength = float(plan.get("strength", 1.0))
     if not 0.05 <= strength <= 1:
         raise ValueError("Invalid strength")
-    if action == "patch" and (not allow_empty or plan.get("code")):
-        Motion(data["p"], data["r"]).run(plan["code"])
+
     if "pick" in plan and (
         type(plan["pick"]) is not int or not 0 <= plan["pick"] < len(data["p"])
     ):
         raise ValueError("Unknown sample")
+    audit = {}
+    if action == "patch":
+        if tensor:
+            data["_prepared"] = prepare(plan["code"], data, audit=audit)
+        else:
+            audit = Motion(data["p"], data["r"]).run(plan["code"]).preservation
     return dict(
+        **({"preservation": audit} if audit else {}),
         action=action,
         reason=str(plan.get("reason", ""))[:2000],
         code=plan.get("code", "") if action == "patch" else "",
@@ -199,14 +245,49 @@ def validate(plan, data, allow_empty=False):
 
 
 def direct(args, context, path, data):
+    """Repairs re-use the current image. They do not consume a diffusion round."""
     text = SPEC + "\n" + json.dumps(context, ensure_ascii=False)
-    for attempt in range(2):
+    for attempt in range(args.repairs + 1):
         plan = None
+        data.pop("_prepared", None)
         try:
-            plan = ask(args, text, path)
-            result = validate(plan, data)
-            if result["pick"] is not None and result["pick"] not in context["shown"]:
+            plan = ask(args, text, path if args.feedback == "visual" else None)
+            if context["stage"] == "refine" or context["initial_tests"]:
+                plan["tests"] = context["initial_tests"]
+            elif plan.get("action") == "patch":
+                # Catch unit confusion before the agent's original checks are frozen.
+                for test in plan.get("tests", []):
+                    if (
+                        isinstance(test, list)
+                        and len(test) == 8
+                        and test[3] in ("peaks", "valleys")
+                    ):
+                        if not all(
+                            isinstance(v, (int, float))
+                            and v >= 0
+                            and float(v).is_integer()
+                            for v in test[4:6]
+                        ):
+                            raise ValueError(
+                                "peaks and valleys count events in the selected window. "
+                                "Use nonnegative integer bounds. Use max or min for metres."
+                            )
+            if context["rounds_left"] == 0 and plan.get("action") == "patch":
+                return dict(
+                    action="budget",
+                    reason=str(plan.get("reason", ""))[:2000],
+                    tests=context["initial_tests"],
+                    pick=None,
+                )
+            if plan.get("pick") is not None and plan["pick"] not in context["shown"]:
                 raise ValueError("Pick a displayed candidate")
+            if plan.get("action") == "accept" and context["stage"] == "refine":
+                chosen = plan.get("pick", context["shown"][0])
+                if type(chosen) is int and context["report"]["rows"][chosen]["review"]:
+                    raise ValueError(
+                        "Candidate failed checks. Revise the code, choose a passing displayed candidate, or reject."
+                    )
+            result = validate(plan, data, tensor=True)
             return result
         except (
             KeyError,
@@ -217,11 +298,22 @@ def direct(args, context, path, data):
             OverflowError,
             RecursionError,
         ) as e:
-            if attempt:
-                raise
-            text += (
-                "\nInvalid previous JSON or program: "
-                + str(e)[:300]
-                + "\nRepair: "
-                + json.dumps(plan)[:12000]
+            error = str(e)[:350]
+            save(
+                path.with_suffix(f".error-{attempt + 1}.json"),
+                dict(error=error, proposal=plan),
+            )
+            if attempt >= args.repairs:
+                return dict(
+                    action="reject",
+                    reason="Repair budget exhausted: " + error,
+                    tests=context["initial_tests"],
+                    pick=None,
+                )
+            text = (
+                SPEC
+                + "\n"
+                + json.dumps(context, ensure_ascii=False)
+                + "\nRepair this failed proposal. Return a complete corrected program.\n"
+                + json.dumps(dict(error=error, proposal=plan))[:16000]
             )

@@ -1,21 +1,26 @@
 """KinePatch controller. All provider calls originate here, never inside Kimodo."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 import numpy as np
 
-from .agent import direct, english, validate
-from .evaluate import clean, evidence, filmstrip, save, score
+from .agent import SPEC, direct, english, validate
+from .evaluate import clean, evidence, filmstrip, probe, save, score
+from .program import POINTS
 from .transport import Worker
 from .view import movie, write
 from .worker import CASES
 
 
 def infer(args):
+    start = time.monotonic()
+    args.calls = []
     case = args.case
     if args.agent == "auto":
         args.agent = (
@@ -29,6 +34,17 @@ def infer(args):
                 else "codex"
             )
         )
+    visual = args.agent != "rules"
+    if visual and (case or args.program):
+        raise ValueError(
+            "Use --prompt alone for zero-shot review. Presets and supplied programs run with --agent rules."
+        )
+    if args.tensor and (case or not args.program):
+        raise ValueError("--tensor requires --prompt and --program")
+    if args.strength is not None and not args.program:
+        raise ValueError("--strength is for replaying a supplied program")
+    if args.once and case:
+        raise ValueError("Single intervention requires a new prompt")
     if args.out.exists():
         raise FileExistsError("Select a new run directory")
     if not case and not args.prompt.strip():
@@ -37,6 +53,11 @@ def infer(args):
         raise ValueError("Specify --model or KINEPATCH_MODEL")
     if not case and args.agent == "rules" and not args.program:
         raise ValueError("New prompts require --agent codex, --agent api or --program")
+    if not case and (visual or args.tensor):
+        import importlib.util
+
+        if not importlib.util.find_spec("torch"):
+            raise RuntimeError("Install torch on the controller for tensor programs")
     if case:
         cfg = CASES[case].copy()
         args.prompt = cfg["prompt"]
@@ -50,6 +71,15 @@ def infer(args):
         )
     if not 30 <= cfg["frames"] <= 600:
         raise ValueError("Duration must be 1 to 20 seconds")
+    held = json.loads(args.holdout.read_text(encoding="utf8")) if args.holdout else []
+    if (
+        not isinstance(held, list)
+        or (args.holdout and not held)
+        or not isinstance(args.tests, list)
+    ):
+        raise ValueError("Checks must be JSON arrays, with at least one for --holdout")
+    for check in args.tests + held:
+        probe(np.zeros((cfg["frames"], len(POINTS), 3)), check)
     if args.seed is not None:
         cfg["seed"] = args.seed
     cfg.update(
@@ -68,6 +98,14 @@ def infer(args):
         agent=args.agent,
         preset=args.preset,
         rounds=[],
+        mode="zero-shot" if visual else ("recipe" if case else "program"),
+        calls=args.calls,
+        model=args.model if visual else None,
+        once=args.once,
+        prompt_sha256=hashlib.sha256(SPEC.encode()).hexdigest() if visual else None,
+        repair_budget=args.repairs,
+        feedback=args.feedback if visual else None,
+        round_budget=args.rounds,
         status="started",
     )
     save(out / "run.json", record)
@@ -77,12 +115,12 @@ def infer(args):
         record["base"] = info
         print("Baseline ready", info, flush=True)
         np.savez_compressed(out / "source.npz", **data)
-        base = score(case, data, "base", [])
+        base = score(case, data, "base", args.tests)
         shown = list(dict.fromkeys([base["order"][0], base["order"][-1]]))
         path = out / "inspect.png"
         filmstrip(path, data, ["preview", "base"], shown)
         trials = []
-        tests = []
+        tests = args.tests
 
         def inspect(stage, ids, sheet, report, previous=None):
             ctx = clean(
@@ -91,20 +129,36 @@ def infer(args):
                     english=cfg["prompt"],
                     frames=cfg["frames"],
                     stage=stage,
-                    active_recipe=case,
+                    rounds_left=args.rounds
+                    - len(record["rounds"])
+                    - int(stage == "refine"),
                     shown=ids,
                     evidence=[evidence(data, stage, i) for i in ids],
                     report=report,
+                    draft_checks=score(None, data, "draft", tests)
+                    if stage == "refine"
+                    else None,
                     initial_tests=tests,
                     previous=previous,
                 )
             )
             save(sheet.with_suffix(".json"), ctx)
-            return direct(args, ctx, sheet, data)
+            response = direct(args, ctx, sheet, data)
+            save(out / "calls.json", args.calls)
+            return response
 
         if args.program:
             code = args.program.read_text(encoding="utf8")
-            plan = validate(dict(action="patch", code=code, tests=args.tests), data)
+            plan = validate(
+                dict(
+                    action="patch",
+                    code=code,
+                    tests=args.tests,
+                    strength=args.strength if args.strength is not None else 1.0,
+                ),
+                data,
+                tensor=args.tensor,
+            )
         elif case:
             plan = dict(
                 action="patch",
@@ -115,7 +169,8 @@ def infer(args):
             )
         else:
             plan = inspect("base", shown, path, base)
-        tests = plan["tests"]
+        tests = args.tests or plan["tests"]
+        plan["tests"] = tests
         base = score(case, data, "base", tests)
         save(out / "scores.json", base)
         save(out / "plan.json", plan)
@@ -124,7 +179,8 @@ def infer(args):
         if plan["action"] != "patch":
             status = "baseline_accepted" if plan["action"] == "accept" else "rejected"
         else:
-            for step in range(1, args.rounds + 1):
+            limit = args.rounds if visual or case else 1
+            for step in range(1, limit + 1):
                 folder = out / f"round-{step}"
                 folder.mkdir()
                 save(folder / "plan.json", plan)
@@ -139,10 +195,30 @@ def infer(args):
                     strength=plan["strength"],
                     preset=preset,
                 )
+                if "_prepared" in data:
+                    req.update(data.pop("_prepared"))
+                    req["code"] = ""
+                req["once"] = args.once
                 stats, arr = worker.run(req, folder)
                 stats.pop("cache")
                 data.update(arr)
                 report = score(case, data, "refine", tests)
+                if "preservation" in plan:
+                    # A long hold can be valid. Keep it available for review.
+                    audit = plan["preservation"]
+                    for i, row in enumerate(report["rows"]):
+                        row["preservation"] = {k: v[i] for k, v in audit.items()}
+                        if (
+                            max(
+                                audit["hands_ik_fraction"][i],
+                                audit["feet_ik_fraction"][i],
+                            )
+                            > 0.8
+                        ):
+                            row["review"] = True
+                            row["review_reason"] = "Sustained bilateral IK"
+                    report["flagged"] = sum(row["review"] for row in report["rows"])
+                    report["order"].sort(key=lambda i: report["rows"][i]["review"])
                 save(folder / "scores.json", report)
                 np.savez_compressed(folder / "tracks.npz", **arr)
                 ids = list(dict.fromkeys([report["order"][0], report["order"][-1]]))
@@ -157,12 +233,17 @@ def infer(args):
                         review["action"] = "unscored"
                 else:
                     review = inspect("refine", ids, folder / "review.png", report, plan)
-                save(folder / "decision.json", review)
+
                 pick = review.get("pick")
                 if pick is None or report["rows"][pick]["passed"] is False:
                     pick = report["order"][0]
-                    if review.get("pick") is not None and review["pick"] != pick:
+                    if (
+                        review["action"] == "accept"
+                        and review.get("pick") is not None
+                        and review["pick"] != pick
+                    ):
                         review["action"] = "conflict"
+                save(folder / "decision.json", review)
                 entry = dict(
                     step=step,
                     preset=preset,
@@ -214,9 +295,28 @@ def infer(args):
             if base["rows"][pick]["review"] and status == "baseline_accepted":
                 status = "needs_review"
             data.update(draft=data["preview"], refine=data["base"])
-        record.update(status=status, pick=pick, selected_round=chosen)
+        record.update(
+            status=status,
+            pick=pick,
+            selected_round=chosen,
+            elapsed_s=time.monotonic() - start,
+            repairs=len(list(out.rglob("*.error-*.json"))),
+        )
+        if visual:
+            (out / "system.txt").write_text(SPEC, encoding="utf8")
+    if args.holdout:
+        # Evaluate after selection. Neither the actor nor the ranker sees these tests.
+        metrics = {
+            key: score(None, data, key, held)
+            for key in ("preview", "base", "draft", "refine")
+        }
+        save(
+            out / "holdout.json",
+            dict(tests=held, chosen=chosen, pick=pick, metrics=metrics),
+        )
     data.pop("p")
     data.pop("r")
+    data.pop("_prepared", None)
     np.savez_compressed(out / "tracks.npz", **data)
     save(out / "run.json", record)
     write(out, data, record, args.template)
@@ -257,7 +357,32 @@ def main(argv=None):
     )
     run.add_argument("--rounds", type=int, choices=[1, 2, 3], default=2)
     run.add_argument("--program", type=Path)
+    run.add_argument("--strength", type=float, help="Replay the saved plan's strength")
+    run.add_argument(
+        "--repairs",
+        type=int,
+        choices=range(4),
+        default=2,
+        help="Repair attempts per model decision",
+    )
+    run.add_argument(
+        "--once",
+        action="store_true",
+        help="Edit once at step 65 without subsequent re-anchoring",
+    )
+    run.add_argument(
+        "--tensor", action="store_true", help="Replay a local tensor program"
+    )
     run.add_argument("--tests", type=json.loads, default=[])
+    run.add_argument(
+        "--holdout", type=Path, help="Score hidden checks after candidate selection"
+    )
+    run.add_argument(
+        "--feedback",
+        choices=["visual", "metrics"],
+        default="visual",
+        help="Withhold images for the metrics-only ablation",
+    )
     run.add_argument(
         "--agent", choices=["auto", "api", "codex", "rules"], default="auto"
     )

@@ -32,6 +32,12 @@ details{margin-top:18px;color:#a8b8cc}pre{white-space:pre-wrap;overflow-wrap:any
 const db=__DATA__, $=id=>document.getElementById(id),cv=$('cv'),ctx=cv.getContext('2d'),n=db.frames
 const paths=db.tracks.map(s=>new Float32Array(Uint8Array.from(atob(s),x=>x.charCodeAt(0)).buffer))
 const labels=['Baseline','Patched','Step 65 prediction','Patch draft']
+if(db.record.selected_round===0){
+ labels[1]='Original · No edit';labels[3]='Unedited prediction'
+ $('mode').options[0].textContent='Original motion · No edit'
+}else if(['rejected','needs_review'].includes(db.state)){
+ labels[1]='Candidate · Review required'
+}
 let idx=db.pick,f=0,yaw=1.57,pitch=.15,zoom=1,playing=true,drag
 $('meta').textContent='SOMA-RP   /   30 FPS   /   '+db.samples+(db.samples===1?' sample':' samples')
 $('prompt').textContent=db.prompt;$('log').textContent=JSON.stringify(db.record,null,2)

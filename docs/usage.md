@@ -5,12 +5,12 @@
 Install [Kimodo](https://github.com/nv-tlabs/kimodo/tree/e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954) with compatible PyTorch, CUDA, SOMA assets, weights and text encoder. The linked revision is the integration target. Model and character assets are distributed separately.
 
 ```bash
-python -m pip install -e ".[test]"
+python -m pip install -e ".[agent,test]"
 python -m pytest -q
 kinepatch cases
 ```
 
-Tests run without model weights. Sampler tests require PyTorch. Use a fresh output directory for each run.
+Tests run without model weights. The tensor interpreter and sampler tests require PyTorch. The controller can use a CPU-only build. Use a fresh output directory for each run.
 
 ## Built-in controllers
 
@@ -38,7 +38,9 @@ kinepatch run --prompt "Stand upright." --program examples/two_bows.kp --agent r
 - **API** uses a vision-capable Chat Completions endpoint. Set `KINEPATCH_MODEL` and `KINEPATCH_API_KEY`. The default endpoint also accepts `OPENAI_API_KEY`. Set `KINEPATCH_BASE_URL` to override the endpoint. Use HTTPS or loopback HTTP.
 - **Rules** runs a built-in controller or a [local program](programs.md) without a vision service. The CLI defaults to rules for those inputs. Otherwise it selects a configured API or Codex.
 
-The vision service receives the prompt, skeleton previews, measurements and prior patch. It may translate the prompt, accept the baseline, propose a patch, revise it or reject the result. Initial checks stay fixed across attempts. The default is two rounds, with up to three allowed. Each review or proposal can retry once for invalid output. Provider costs are uncapped. The review loop has been tested with scripted responses. Live model quality remains unverified.
+Use `--prompt` for [zero-shot runs](protocol.md). The model receives the task, current skeleton previews, measurements and any preceding attempt in this run. It has no recipe or demonstration input. The program runs in a separate CPU process. Only numerical targets cross into the sampler for model-generated patches.
+
+The default is two motion rounds with up to two additional code repairs per decision. Set `--rounds` (1–3) and `--repairs` (0–3) separately. Initial visible checks stay fixed. Model calls can incur fees. Logs include prompt and image hashes, elapsed time, errors and reported token usage when available. Keep private inputs out of published artifacts.
 
 ## Sampling
 

@@ -12,6 +12,7 @@ readme = "README.md"
 
 [project.optional-dependencies]
 test = ["pytest>=7"]
+agent = ["torch>=2.0"]
 movie = ["playwright>=1.40", "imageio-ffmpeg"]
 
 [project.scripts]

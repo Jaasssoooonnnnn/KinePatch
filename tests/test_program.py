@@ -71,5 +71,8 @@ def test_peak_and_retime():
     p, r = pose()
     p[0, 4, 0, 1] = 5
     p[1, 9, 0, 1] = 6
-    out = Motion(p, r).run('retime(peak(pos("Hips","y")))')
+    # Start at the peak, keeping the subsequent motion.
+    out = Motion(p, r).run('retime(peak(pos("Hips","y")) + t)')
     np.testing.assert_allclose(out.p[:, 0, 0, 1], [5, 6])
+    with pytest.raises(ValueError, match="Source collapse"):
+        Motion(p, r).run('retime(peak(pos("Hips","y")))')

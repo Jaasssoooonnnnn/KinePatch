@@ -20,7 +20,7 @@ MODEL = "Kimodo-SOMA-RP-v1.2"
 CASES = json.loads(pkgutil.get_data(__package__, "cases.json"))
 
 
-def patcher(case, source, strength):
+def patcher(case, source, strength, prepared=None, once=False):
     import torch
     from kimodo.geometry import axis_angle_to_matrix as exp
     from kimodo.geometry import matrix_to_axis_angle as log
@@ -42,18 +42,24 @@ def patcher(case, source, strength):
                 if case in ("roll", "limp", "kip")
                 else impl.edit(pred, rep, case, "refine", k)
             )
-        if not source:
+        if not source and prepared is None:
+            return pred
+        if once and k != 65:
             return pred
         d = rep.inverse(pred, is_normalized=True)
         g, root = d["global_rot_mats"], d["root_positions"]
         if k == 65:
-            result = Motion(d["posed_joints"].cpu().numpy(), g.cpu().numpy()).run(
-                source
-            )
-            target["r"] = torch.as_tensor(result.r, device=g.device, dtype=g.dtype)
-            target["p"] = torch.as_tensor(
-                result.p[:, :, 0], device=g.device, dtype=g.dtype
-            )
+            if prepared is None:
+                result = Motion(d["posed_joints"].cpu().numpy(), g.cpu().numpy()).run(
+                    source
+                )
+                rotations, positions = result.r, result.p[:, :, 0]
+            else:
+                from .runtime import unpack
+
+                rotations, positions = unpack(prepared, *g.shape[:2])
+            target["r"] = torch.as_tensor(rotations, device=g.device, dtype=g.dtype)
+            target["p"] = torch.as_tensor(positions, device=g.device, dtype=g.dtype)
             target["mr"] = ((target["r"] - g).abs().amax((-2, -1)) > 1e-5)[..., None]
             target["mp"] = (target["p"] - root).abs() > 1e-6
         w = strength * {65: 1.0, 77: 0.43, 87: 0.52, 94: 0.67, 97: 0.79}[k]
@@ -171,7 +177,13 @@ class Engine:
         model = self.model
         rep = model.motion_rep
         arrays = {}
-        edit = patcher(case, code, request.get("strength", 1))
+        prepared = request.get("target")
+        once = request.get("once", False)
+        if prepared and (case or code):
+            raise ValueError(
+                "A generated target cannot be combined with a recipe or a local script"
+            )
+        edit = patcher(case, code, request.get("strength", 1), prepared, once)
 
         def callback(pred, rep, k):
             if base:
@@ -184,6 +196,7 @@ class Engine:
         locked = case in ("limp", "roll", "kip", "sprint") or bool(
             re.search(r"\b(?:move|retime)\s*\(", code)
         )
+        locked = (locked or request.get("lock", False)) and not once
         preset = request.get("preset", self.cfg["preset"])
         start = time.perf_counter()
         with intervention(model, callback, preset, self.cp, locked, self.short) as info:

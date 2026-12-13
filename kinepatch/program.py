@@ -53,6 +53,22 @@ OPS = {
 }
 
 
+def body_signals(p):
+    """Compact SOMA coordinates. Time is the penultimate non-joint axis."""
+
+    def horizontal(a, b):
+        return unit((p[..., a, :] - p[..., b, :])[..., ::2])
+
+    side = horizontal(20, 24) + horizontal(11, 16)
+    yaw = np.rad2deg(np.arctan2(-side[..., 1], side[..., 0]))
+    contact = (
+        (p[..., [22, 26], 1].max(-1) < 0.135)
+        & (p[..., [23, 27], 1].max(-1) < 0.095)
+        & (p[..., 4, 1] - p[..., 0, 1] > 0.13)
+    )
+    return yaw, contact
+
+
 def unit(v):
     return v / np.maximum(1e-8, np.linalg.norm(v, axis=-1, keepdims=True))
 
@@ -93,10 +109,13 @@ class Motion:
     def __init__(self, p, r):
         self.p = np.array(p, dtype=float, copy=True)
         self.r = np.array(r, dtype=float, copy=True)
+        self.reference = self.r.copy()
+        self.time_maps = []
         b, t, j, _ = p.shape
         if j != 30 or t < 2 or b > 64 or t > 600:
             raise ValueError("Expected B x T x 30 x 3")
         self.shape = (b, t)
+        self.ik_weights = np.zeros((b, t, 4))
         self.t = np.broadcast_to(np.arange(t, dtype=float), self.shape)
         self.env = {
             "t": self.t,
@@ -194,6 +213,8 @@ class Motion:
         # Fade the bend plane too, so weight zero is an exact no-op.
         delta = mid - a
         amt = self.field(weight).clip(0, 1)[..., None]
+        k = ("LeftHand", "RightHand", "LeftFoot", "RightFoot").index(name)
+        self.ik_weights[:, :, k] = np.maximum(self.ik_weights[:, :, k], amt[..., 0])
         delta = unit((b - a) * (1 - amt) + delta * amt)
         self.pivot(j - 2, align(b - a, delta))
         self.pivot(
@@ -208,8 +229,62 @@ class Motion:
     def retime(self, frames):
         f = self.field(frames).round().astype(int).clip(0, self.shape[1] - 1)
         batch = np.arange(len(f))[:, None]
+        self.time_maps.append(f)
+        self.ik_weights = self.ik_weights[batch, f]
+        self.reference = self.reference[batch, f]
         self.r = self.r[batch, f].copy()
         self.p = self.p[batch, f].copy()
+
+    def check_source(self):
+        """Trace interpolation weights back to the prediction, including chained edits."""
+        mass = np.ones(self.shape)
+        batch = np.arange(len(mass))[:, None]
+        for f in reversed(self.time_maps):
+            lo = f.astype(int)
+            frac = f - lo
+            previous = np.zeros_like(mass)
+            np.add.at(previous, (batch, lo), mass * (1 - frac))
+            np.add.at(
+                previous, (batch, np.minimum(lo + 1, self.shape[1] - 1)), mass * frac
+            )
+            mass = previous
+        coverage = np.minimum(mass, 1).mean(axis=1)
+
+        # Compare each limb with the same retimed prediction in parent coordinates.
+        # A rigid turn, path change or isolated joint correction cannot trip this test.
+        ids = [
+            NAMES.index(side + part)
+            for side in ("Left", "Right")
+            for part in ("Arm", "ForeArm", "Leg", "Shin")
+        ]
+        parents = [PARENTS[j] for j in ids]
+
+        def local(r):
+            return r[:, :, parents].swapaxes(-1, -2) @ r[:, :, ids]
+
+        trace = (local(self.reference) * local(self.r)).sum(axis=(-1, -2))
+        large = trace < 1 + 2 * np.cos(np.deg2rad(30))
+        broad = large.reshape(*self.shape, 4, 2).any(-1).all(-1).mean(axis=1)
+        paired = (self.ik_weights.reshape(*self.shape, 2, 2).min(-1) >= 0.95).mean(
+            axis=1
+        )
+        self.preservation = dict(
+            source_coverage=coverage.tolist(),
+            all_limb_fraction=broad.tolist(),
+            hands_ik_fraction=paired[:, 0].tolist(),
+            feet_ik_fraction=paired[:, 1].tolist(),
+        )
+        for i, (used, changed) in enumerate(zip(coverage, broad)):
+            if used < 0.20 - 1e-8:
+                raise ValueError(
+                    f"Source collapse in sample {i} ({used:.1%} coverage). "
+                    "Keep real motion intervals. Retime measured events or reject."
+                )
+            if changed > 0.5:
+                raise ValueError(
+                    f"Extensive four-limb replacement in sample {i} ({changed:.1%} of frames). "
+                    "Localize corrections to failed joints and events or reject."
+                )
 
     def value(self, node):
         if isinstance(node, ast.Constant) and type(node.value) in (float, int, str):
@@ -286,4 +361,5 @@ class Motion:
             or abs(self.p).max() > 300
         ):
             raise ValueError("Missing edit or invalid motion")
+        self.check_source()
         return self

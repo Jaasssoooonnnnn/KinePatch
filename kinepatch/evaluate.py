@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.signal import find_peaks
 
-from .program import POINTS
+from .program import POINTS, body_signals
 
 
 def clean(o):
@@ -53,6 +53,7 @@ def probe(q, test):
         "max": np.max,
         "mean": np.mean,
         "range": np.ptp,
+        "valleys": lambda v: len(find_peaks(-v, prominence=0.09, distance=7)[0]),
         "peaks": lambda v: len(find_peaks(v, prominence=0.09, distance=7)[0]),
     }[kind](x)
     return dict(value=float(val), passed=bool(lo <= val <= hi))
@@ -90,12 +91,30 @@ def score(case, data, stage, tests):
             )
         )
         checks = [probe(q, test) for test in tests]
+        landmarks = q[:, [6, 13, 18, 22, 26]]
+        speed = np.linalg.norm(np.diff(landmarks, axis=0), axis=-1)
+        jerk = np.linalg.norm(np.diff(landmarks, n=3, axis=0), axis=-1)
+        travel = np.linalg.norm(
+            (q[:, [22, 26]] - q[:1, [22, 26]])[:, :, [0, 2]], axis=-1
+        )
+        yaw, contact = body_signals(q)
+        segments = np.flatnonzero(np.diff(np.r_[0, contact, 0])).reshape(-1, 2)
+        boundaries = [
+            [int(a), int(b - 1), round(float(yaw[a]), 1), round(float(yaw[b - 1]), 1)]
+            for a, b in segments
+        ]
         row.update(
+            support_windows=boundaries[:12],
+            heading_start_end=np.round(yaw[[0, -1]], 1),
             sample=i,
             checks=checks,
             slide_mm=np.percentile(slide, 75) * 1000 if len(slide) else None,
             sink_mm=sink * 1000,
             jitter=jitter * 1000,
+            ankle_excursion_mm=travel.max(axis=0) * 1000,
+            jerk95_mm=np.percentile(jerk, 95) * 1000,
+            max_step_mm=speed.max() * 1000,
+            largest_step_frame=int(np.argmax(speed.max(axis=1))) + 1,
         )
         if checks:
             row["passed"] = bool(
@@ -149,7 +168,7 @@ def filmstrip(path, data, stages, ids):
     draw = ImageDraw.Draw(im)
     draw.text(
         (12, 5),
-        "KinePatch   |   blue = character left    orange = right    +Y up    front and side views    30 fps    world grid = 0.5 m",
+        "KinePatch   |   blue = character left    orange = right    +Y up    front and side views    30 fps    horizontal camera follows pelvis",
         fill="#28364b",
     )
     for k, idx in enumerate(ids):
@@ -203,6 +222,7 @@ def evidence(data, stage, index):
     frames = np.linspace(0, len(q) - 1, 12, dtype=int)
     return dict(
         sample=index,
+        heading_deg=np.round(body_signals(q)[0][frames], 1).tolist(),
         frames=frames.tolist(),
         **{
             POINTS[j]: np.round(q[frames, j], 2).tolist()

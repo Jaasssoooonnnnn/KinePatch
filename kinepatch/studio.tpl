@@ -34,7 +34,22 @@ iframe{display:block;width:100%;height:calc(100vh - 124px);min-height:650px;bord
 const $=s=>document.getElementById(s),names={kip:'Kip-up',roll:'Shoulder roll and turn',nod:'Three nods',limp:'Five limping steps, then sit',smith:'Four hammer strokes',sprint:'Full sprint',combo:'Three-part combo'}
 let current='',state,last=''
 function update(){const c=state.cases[$('case').value];$('prompt').value=c?.prompt||'';$('prompt').readOnly=!!c;$('seconds').disabled=!!c;$('seconds').value=c?c.frames/30:4;$('seed').value=c?.seed||107;$('notice').textContent=c?'Built-in controller. No vision service needed.':'Your prompt, skeleton previews, and measurements will go to '+state.agent+' for review.'}
-function link(label,url){let a=document.createElement('a');a.textContent=label;a.href=url;a.target='_blank';a.rel='noopener';$('links').append(a)}
+function link(label,url){let a=document.createElement('a');a.textContent=label;a.href=url;a.target='_blank';a.rel='noopener';$('links').append(a);return a}
+function syncDownload(){
+ const a=$('download'),frame=$('screen')
+ if(!a||frame.contentDocument?.location.pathname!==frame.getAttribute('src'))return
+ const value=frame.contentDocument.getElementById('sample')?.value
+ if(!/^\d+$/.test(value))return
+ const id=value.padStart(2,'0')
+ a.href=a.dataset.prefix+id+'.bvh'
+ a.textContent='Download BVH · #'+id
+}
+$('screen').addEventListener('load',()=>{
+ const doc=$('screen').contentDocument
+ doc.addEventListener('click',syncDownload)
+ doc.addEventListener('change',syncDownload)
+ syncDownload()
+})
 function show(r){
  current=r.id
  for(let b of $('history').children)b.classList.toggle('on',b.dataset.id===current)
@@ -45,7 +60,17 @@ function show(r){
  const src=prefix+(r.character?'character.html':'index.html')
  if($('screen').getAttribute('src')!==src)$('screen').src=src
  link('Open viewer',src);link('Skeleton view',prefix+'index.html');link('Prediction',prefix+'inspect.png')
- if(r.bvh)link('Download BVH',prefix+(r.rounds?'refine':'base')+'_'+String(r.pick).padStart(2,'0')+'.bvh')
+ if(r.status==='rejected'||r.status==='needs_review'){
+  const note=document.createElement('small')
+  note.textContent=r.rounds?'Review required · Candidate only':'No accepted edit · Original motion'
+  note.style.color='#fbb185';$('links').prepend(note)
+ }
+ if(r.bvh){
+  const base=prefix+(r.rounds?'refine':'base')+'_'
+  const a=link('Download BVH',base+String(r.pick).padStart(2,'0')+'.bvh')
+  a.id='download';a.dataset.prefix=base;a.download='';a.removeAttribute('target')
+  syncDownload()
+ }
  }else{
  $('title').textContent=state.job.state==='failed'?'Check the local run log':'Generating · Rounds logged '+r.rounds+''
  $('progress').hidden=!r.inspect;if(r.inspect)$('progress').src=prefix+'inspect.png'
