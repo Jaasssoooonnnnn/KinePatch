@@ -1,0 +1,5 @@
+# Two forward bows with different timing. Assumes an upright starting motion.
+w = pulse(.30*last,.058*last) + 1.15*pulse(.71*last,.073*last)
+rotate("Spine1","x",28*w)
+rotate("Chest","x",6*w)
+rotate("Head","x",-6*w)

@@ -1,0 +1,37 @@
+{
+  "combo": {
+    "prompt": "A person holding a long sword with both hands together on the grip performs three powerful slashes in a row: a diagonal slash down from the right shoulder, a diagonal slash up from the lower left, then a horizontal slash across.",
+    "frames": 180,
+    "seed": 104
+  },
+  "smith": {
+    "prompt": "A blacksmith stands in place and repeatedly swings a hammer with the right arm, raising it to shoulder height and striking down onto something at waist height in front of the body, four times.",
+    "frames": 180,
+    "seed": 103
+  },
+  "sprint": {
+    "prompt": "A person sprints at full speed, much faster than jogging, body leaning far forward, long powerful strides, knees driving high and arms pumping hard forward and back.",
+    "frames": 150,
+    "seed": 101
+  },
+  "nod": {
+    "prompt": "A person stands still with the arms relaxed at the sides and nods the head clearly up and down three times, bending the neck forward each time.",
+    "frames": 150,
+    "seed": 102
+  },
+  "limp": {
+    "prompt": "An injured person limps slowly forward for exactly five steps, dragging the right leg with the right foot scraping along the floor. After the fifth step the knees buckle, the person collapses backward onto their bottom on the floor, staying seated slumped over with legs in front and head hanging down.",
+    "frames": 240,
+    "seed": 105
+  },
+  "roll": {
+    "prompt": "A person dives forward to the right into a shoulder roll, rolls once across the ground, rises to the feet while spinning around to face the opposite direction, and ends in a low ready stance with both hands raised.",
+    "frames": 180,
+    "seed": 106
+  },
+  "kip": {
+    "prompt": "A person lies flat on their back, face up, then performs one explosive kip-up. They tuck both knees toward their chest, rock back onto their shoulders, kick both legs upward and forward, arch their hips and spring off the ground, land on both feet together in a crouch and straighten up to stand still.",
+    "frames": 120,
+    "seed": 107
+  }
+}

@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kinepatch"
+version = "0.1.0"
+description = "Inspect and steer clean motion predictions in a frozen diffusion sampler"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.23", "scipy>=1.9", "Pillow>=9"]
+readme = "README.md"
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+movie = ["playwright>=1.40", "imageio-ffmpeg"]
+
+[project.scripts]
+kinepatch = "kinepatch.cli:main"
+
+[tool.setuptools.package-data]
+kinepatch = ["cases.json","*.tpl"]
+
+[tool.setuptools.packages.find]
+include = ["kinepatch*"]

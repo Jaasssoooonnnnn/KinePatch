@@ -1,0 +1,6 @@
+# Lift the character's left wrist above the shoulder, with short holds.
+w = ramp(.13*last,.34*last)*(1-ramp(.62*last,.85*last))
+x = pos("LeftArm","x")+.10
+y = pos("LeftArm","y")+.33
+z = pos("LeftArm","z")+.15
+ik("LeftHand", x,y,z, .8,-1,-.4, w)
