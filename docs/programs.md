@@ -12,19 +12,6 @@ The interpreter reads an allowlisted syntax tree and limits loop lengths, expres
 
 Use `smooth(track, sigma_frames)` to filter a time signal. Use `plant(joint, start, stop)` after other edits for a hand or foot meant to stay fixed in world space. It anchors the joint at its median position in the half-open interval, preserves the original bend plane and eases the constraint at each boundary. Both operations require tensor mode.
 
-## Local example
-
-Briefly hold the left wrist near its highest point.
-
-```python
-h = pos("LeftHand", "y")
-c = peak(h)
-w = pulse(c, 9)
-x = pos("LeftHand", "x")
-z = pos("LeftHand", "z")
-ik("LeftHand", x, at(h, c), z, 0.6, -1, -0.4, w)
-```
-
 ## Operations
 
 | Call | Effect |
@@ -47,10 +34,6 @@ Use one assignment or call per line. Quote joint names and axes. End the script 
 
 ## Checks
 
-Each `--tests` entry specifies a joint, reference joint or `World`, axis, statistic, lower and upper bounds, and a half-open frame range. This example checks for two left-hand raises.
-
-```json
-[["LeftHand","Hips","y","peaks",2,2,0,120]]
-```
+The model can propose checks during visual review. Each check specifies a joint, reference joint or `World`, axis, statistic, lower and upper bounds, and a half-open frame range.
 
 Use `min`, `max`, `mean` or `range` for distances in metres. For `peaks` and `valleys`, specify integer event counts in the selected window. Use the full frame range to count across the entire clip. Extremum detection requires 9 cm prominence and seven frames between peaks. Programs without task checks retain general motion diagnostics for review.

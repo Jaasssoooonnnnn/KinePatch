@@ -8,8 +8,6 @@ import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from .worker import CASES
-
 
 def serve(args):
     root = args.dir.resolve()
@@ -88,9 +86,7 @@ def serve(args):
                             pick=rec.get("pick"),
                         )
                     )
-                return self.send(
-                    200, dict(job=job, runs=items, cases=CASES, agent=args.agent)
-                )
+                return self.send(200, dict(job=job, runs=items, agent=args.agent))
             if re.fullmatch(
                 r"/[A-Za-z0-9_-]+/(index[.]html|character[.]html|inspect[.]png|run[.]json|(?:base|refine)_\d+[.]bvh)",
                 self.path,
@@ -121,7 +117,13 @@ def serve(args):
                 if not 0 < size <= 16384:
                     raise ValueError
                 data = json.loads(self.rfile.read(size))
-                key = data["case"]
+                if data.get("case"):
+                    # A stale preset form must never trigger a paid model call.
+                    raise ValueError
+                text = data["prompt"].strip()
+                seconds = float(data["seconds"])
+                if not text or len(text) > 2000 or not 1 <= seconds <= 20:
+                    raise ValueError
                 name = "run-" + secrets.token_hex(5)
                 dest = root / name
                 opts = [
@@ -132,26 +134,17 @@ def serve(args):
                     str(int(data["samples"])),
                     "--seed",
                     str(int(data["seed"])),
+                    "--prompt=" + text,
+                    "--seconds",
+                    str(seconds),
+                    "--agent",
+                    args.agent,
                 ]
                 if (
                     not 1 <= int(data["samples"]) <= 32
                     or not 0 <= int(data["seed"]) < 2**31
                 ):
                     raise ValueError
-                if key in CASES:
-                    opts += ["--case", key, "--agent", "rules"]
-                else:
-                    text = data["prompt"].strip()
-                    seconds = float(data["seconds"])
-                    if not text or len(text) > 2000 or not 1 <= seconds <= 20:
-                        raise ValueError
-                    opts += [
-                        "--prompt=" + text,
-                        "--seconds",
-                        str(seconds),
-                        "--agent",
-                        args.agent,
-                    ]
                 if args.template:
                     opts += ["--template", str(args.template)]
                 if args.model:

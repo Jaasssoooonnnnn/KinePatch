@@ -7,36 +7,21 @@ Install [Kimodo](https://github.com/nv-tlabs/kimodo/tree/e1c219c99b4b94ba48be1fb
 ```bash
 python -m pip install -e ".[agent,test]"
 python -m pytest -q
-kinepatch cases
 ```
 
 Tests run without model weights. The tensor interpreter and sampler tests require PyTorch. The controller can use a CPU-only build. Use a fresh output directory for each run.
 
-## Built-in controllers
-
-| Case | Target |
-|---|---|
-| `kip` | Kip-up with a two-foot landing |
-| `roll` | Shoulder roll and half-turn |
-| `limp` | Five steps dragging the right leg, then sit down |
-| `sprint` | Speed, forward lean, and arm drive |
-| `nod` | Three distinct head nods |
-| `smith` | Four full hammer strokes |
-| `combo` | Three-part animation with coordinated hands |
-
-Cases use fixed durations. Change the seed or sample count with `--seed` and `--samples`. If checks fail, the default rules workflow retries with a denser schedule. Use `--rounds 1` for a single comparison.
-
 ## New prompts
 
 ```bash
-kinepatch run --prompt "Bow twice, deeper the second time." --seconds 4 --agent codex --out runs/bow
-kinepatch run --prompt "Raise the left hand twice." --seconds 4 --agent api --out runs/hand
-kinepatch run --prompt "Stand upright." --program examples/two_bows.kp --agent rules --out runs/custom
+kinepatch run --prompt "Bow twice, deeper the second time." --agent codex --samples 4 --out runs/bow
+kinepatch run --prompt "Raise the left hand twice." --agent api --samples 4 --out runs/hand
 ```
 
 - **Codex** requires an authenticated CLI supporting image input, ephemeral read-only sessions, JSON events, and the configuration flags in [agent.py](../kinepatch/agent.py).
 - **API** uses a vision-capable Chat Completions endpoint. Set `KINEPATCH_MODEL` and `KINEPATCH_API_KEY`. The default endpoint also accepts `OPENAI_API_KEY`. Set `KINEPATCH_BASE_URL` to override the endpoint. Use HTTPS or loopback HTTP.
-- **Rules** runs a built-in controller or a [local program](programs.md) without a vision service. The CLI defaults to rules for those inputs. Otherwise it selects a configured API or Codex.
+
+Set the duration with `--seconds` and the random seed with `--seed`. The model writes the [motion program](programs.md) and proposes checks from the prompt and predicted motion.
 
 Use `--prompt` for [zero-shot runs](protocol.md). The model receives the task, current skeleton previews, measurements and any preceding attempt in this run. It has no recipe or demonstration input. The program runs in a separate CPU process. Only numerical targets cross into the sampler for model-generated patches.
 
@@ -52,9 +37,9 @@ Reuse a matching checkpoint with `--cache` and the path in `cache.private.txt`. 
 
 ## Review and export
 
-`kinepatch studio --dir runs` serves one job at a time on localhost. Built-in cases use rules. New prompts use Codex by default or `--agent api`.
+`kinepatch studio --dir runs` serves one job at a time on localhost. Studio uses Codex by default. Pass `--agent api` to use the configured vision endpoint.
 
-- `index.html` contains the offline comparison. Rebuild it with `kinepatch view runs/kip-01`.
+- `index.html` contains the offline comparison. Rebuild it with `kinepatch view runs/bow`.
 - `run.json` records the selected round, sample, and timing. Each round stores the patch, preview, decision and scores.
 - `source.npz` and `tracks.npz` hold the source and comparison tracks. BVH files use the prefixes `base_` and `refine_`.
 - `--template` accepts a trusted four-stage KipUp HTML character template with embedded scripts and assets. Display smoothing and IK affect only the preview.
