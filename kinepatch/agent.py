@@ -18,16 +18,19 @@ from .runtime import prepare
 PRINCIPLES = """Preserve the model's moving pose sequence. Diagnose gaps and apply the smallest effective corrections around measured events.
 Reuse moving intervals for timing and repetition. Never freeze the source to author a new animation or script whole-body trajectories.
 Check sequence, contact, drift, balance and follow-through from each requested boundary. Review the draft and refinement across samples.
-Prefer natural motion over speed. Reject if success requires replacing the motion."""
+Prefer natural motion over speed. Preserve the source even when only part of the request is achievable."""
 INTERFACE = """Read only the supplied motion data. No tools, browsing or files. Return one JSON object.
-action: patch, accept or reject. reason: short evidence-based diagnosis. pick: displayed sample index.
+action: at stage base, use "accept" only for a displayed baseline that satisfies the full request and passes review.
+Otherwise use "patch" for the most important correctable gap, even if the full action seems out of reach.
+At stage refine, compare baseline, draft and resumed motion. Use "accept", "patch" or "reject".
+Reserve rejection for an inadequate sampled edit. If rounds_left is zero, only accept or reject.
+reason: short evidence-based diagnosis. pick: displayed sample index.
 For patch, supply code (full replacement string), strength (0.05 to 1), tests (list).
 Strength blends the target with the source. Use 1 for an exact time remapping. Lower values mix the two timelines.
 In reason, identify the predicted motion you retain and the events you change. Keep unaffected joints and frames free.
 Time maps are traced to the original prediction. Source collapse and sustained large edits to all limbs trigger repair.
 Sustained bilateral IK requires review. Constrain only the relevant contacts and retain free swings.
-First inspect preview and baseline. On review compare baseline, draft and refine. Accept only a displayed
-candidate satisfying the request. If rounds_left is zero, only accept or reject. Every revision restarts from the same prediction. Never stack patches.
+Accept only a displayed candidate satisfying the request. Every revision restarts from the same prediction. Never stack patches.
 Use one program for the batch. No per-sample IDs. Preserve tests. Blue left, orange right.
 slide_mm measures frame-to-frame toe motion. ankle_excursion_mm is maximum horizontal travel from frame zero per foot.
 jerk95_mm measures the upper tail of third differences. Check poor samples even when counts pass.
@@ -247,11 +250,22 @@ def validate(plan, data, tensor=False):
 def direct(args, context, path, data):
     """Repairs re-use the current image. They do not consume a diffusion round."""
     text = SPEC + "\n" + json.dumps(context, ensure_ascii=False)
+    baseline = context["stage"] == "base"
+    patch_required = False
     for attempt in range(args.repairs + 1):
         plan = None
         data.pop("_prepared", None)
         try:
             plan = ask(args, text, path if args.feedback == "visual" else None)
+            # A repair cannot bypass a required trial by accepting the same baseline.
+            action = plan.get("action")
+            if baseline and action in ("patch", "reject"):
+                patch_required = True
+            if patch_required and action != "patch":
+                raise ValueError(
+                    "A local patch must run before rejection. Return action "
+                    "patch targeting one measured gap, even if other gaps remain."
+                )
             if context["stage"] == "refine" or context["initial_tests"]:
                 plan["tests"] = context["initial_tests"]
             elif plan.get("action") == "patch":
@@ -281,13 +295,25 @@ def direct(args, context, path, data):
                 )
             if plan.get("pick") is not None and plan["pick"] not in context["shown"]:
                 raise ValueError("Pick a displayed candidate")
-            if plan.get("action") == "accept" and context["stage"] == "refine":
+            result = validate(plan, data, tensor=True)
+            if result["action"] == "accept":
                 chosen = plan.get("pick", context["shown"][0])
-                if type(chosen) is int and context["report"]["rows"][chosen]["review"]:
+                if baseline:
+                    failed = context["report"]["rows"][chosen]["review"] or any(
+                        not probe(data["base"][chosen], test)["passed"]
+                        for test in result["tests"]
+                    )
+                    if failed:
+                        patch_required = True
+                        raise ValueError(
+                            "The baseline failed checks. Return a local patch "
+                            "for the failed event and preserve the rest of the motion."
+                        )
+                    result["pick"] = chosen
+                elif context["report"]["rows"][chosen]["review"]:
                     raise ValueError(
                         "Candidate failed checks. Revise the code, choose a passing displayed candidate, or reject."
                     )
-            result = validate(plan, data, tensor=True)
             return result
         except (
             KeyError,
@@ -305,7 +331,7 @@ def direct(args, context, path, data):
             )
             if attempt >= args.repairs:
                 return dict(
-                    action="reject",
+                    action="budget",
                     reason="Repair budget exhausted: " + error,
                     tests=context["initial_tests"],
                     pick=None,

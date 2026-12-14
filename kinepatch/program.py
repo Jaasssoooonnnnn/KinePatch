@@ -278,12 +278,12 @@ class Motion:
             if used < 0.20 - 1e-8:
                 raise ValueError(
                     f"Source collapse in sample {i} ({used:.1%} coverage). "
-                    "Keep real motion intervals. Retime measured events or reject."
+                    "Keep real motion intervals. Retime measured events."
                 )
             if changed > 0.5:
                 raise ValueError(
                     f"Extensive four-limb replacement in sample {i} ({changed:.1%} of frames). "
-                    "Localize corrections to failed joints and events or reject."
+                    "Localize corrections to failed joints and events."
                 )
 
     def value(self, node):

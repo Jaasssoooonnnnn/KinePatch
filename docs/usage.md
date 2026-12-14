@@ -25,7 +25,9 @@ Set the duration with `--seconds` and the random seed with `--seed`. The model w
 
 Use `--prompt` for [zero-shot runs](protocol.md). The model receives the task, current skeleton previews, measurements and any preceding attempt in this run. It has no recipe or demonstration input. The program runs in a separate CPU process. Only numerical targets cross into the sampler for model-generated patches.
 
-The default is two motion rounds with up to two additional code repairs per decision. Set `--rounds` (1–3) and `--repairs` (0–3) separately. Initial visible checks stay fixed. Model calls can incur fees. Logs include prompt and image hashes, elapsed time, errors and reported token usage when available. Keep private inputs out of published artifacts.
+The agent can accept an already correct baseline. Otherwise it must try a local correction and review the resumed motion before rejecting it. Early rejection uses the same repair budget as invalid code. If the budget runs out before sampling an edit, the run keeps the original motion and reports `needs_review`.
+
+The default is two motion rounds with up to two additional repairs per decision. Set `--rounds` (1–3) and `--repairs` (0–3) separately. Initial visible checks stay fixed. Model calls can incur fees. Logs include prompt and image hashes, elapsed time, errors and reported token usage when available. Keep private inputs out of published artifacts.
 
 ## Sampling
 

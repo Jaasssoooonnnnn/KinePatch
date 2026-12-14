@@ -7,7 +7,8 @@ from kinepatch import agent, cli
 from kinepatch.program import COMPACT
 
 
-def test_review_rewinds_and_retains_original_checks(tmp_path, monkeypatch):
+@pytest.fixture
+def replay(monkeypatch):
     pytest.importorskip("torch")
     p, r = pose()
     q = p[:, :, COMPACT].copy()
@@ -33,6 +34,12 @@ def test_review_rewinds_and_retains_original_checks(tmp_path, monkeypatch):
                 result[1, :, 0, 1] += 0.5
             return {"cache": "opaque"}, dict(refine=result, draft=q)
 
+    monkeypatch.setattr(cli, "Worker", Replay)
+    return history
+
+
+def test_review_rewinds_and_retains_original_checks(tmp_path, monkeypatch, replay):
+    history = replay
     check = ["Hips", "World", "y", "max", 0.95, 1.05, 0, 60]
     answers = iter(
         [
@@ -53,7 +60,6 @@ def test_review_rewinds_and_retains_original_checks(tmp_path, monkeypatch):
             assert '"draft_checks": {' in text
         return next(answers)
 
-    monkeypatch.setattr(cli, "Worker", Replay)
     monkeypatch.setattr(agent, "ask", fake)
     out = tmp_path / "trial"
     hidden = tmp_path / "private.json"
@@ -137,6 +143,114 @@ def test_count_units_checked_before_freezing_agent_tests(tmp_path, monkeypatch):
 
     monkeypatch.setattr(agent, "ask", answer)
     result = agent.direct(args, ctx, tmp_path / "inspect.png", data)
-    assert result["action"] == "reject"
+    assert result["action"] == "budget"
     assert (tmp_path / "inspect.error-1.json").is_file()
+    assert "local patch" in (tmp_path / "inspect.error-2.json").read_text()
     assert "_prepared" not in data
+
+
+def run_decisions(tmp_path, monkeypatch, decisions, *extra):
+    replies = iter(decisions)
+
+    def answer(args, text, image):
+        expected, reply = next(replies)
+        assert image.name == expected
+        return reply
+
+    monkeypatch.setattr(agent, "ask", answer)
+    out = tmp_path / "decision"
+    cli.main(
+        [
+            "run",
+            "--prompt",
+            "Test motion",
+            "--agent",
+            "api",
+            "--model",
+            "mock",
+            "--samples",
+            "2",
+            "--seconds",
+            "2",
+            "--out",
+            str(out),
+            *extra,
+        ]
+    )
+    assert next(replies, None) is None
+    return json.loads((out / "run.json").read_text())
+
+
+def test_reject_requires_sampled_patch_but_final_rejection_is_valid(
+    tmp_path, monkeypatch, replay
+):
+    report = run_decisions(
+        tmp_path,
+        monkeypatch,
+        [
+            ("inspect.png", dict(action="reject", reason="Missing phase")),
+            ("inspect.png", dict(action="accept", pick=0)),
+            (
+                "inspect.png",
+                dict(action="patch", code='rotate("Chest","y",5*pulse(20,5))'),
+            ),
+            ("review.png", dict(action="reject", reason="Still incomplete")),
+        ],
+        "--rounds",
+        "1",
+    )
+    assert [req["action"] for req in replay] == ["base", "patch"]
+    assert replay[1]["target"]
+    assert report["status"] == "rejected"
+    assert report["repairs"] == 2
+    assert len(report["rounds"]) == 1
+    assert report["rounds"][0]["review"]["reason"] == "Still incomplete"
+
+
+def test_already_correct_baseline_skips_sampling(tmp_path, monkeypatch, replay):
+    report = run_decisions(
+        tmp_path, monkeypatch, [("inspect.png", dict(action="accept", pick=0))]
+    )
+    assert report["status"] == "baseline_accepted"
+    assert report["pick"] == 0
+    assert len(replay) == 1
+
+
+@pytest.mark.parametrize("self_check", [False, True])
+def test_failing_baseline_cannot_be_accepted(tmp_path, monkeypatch, replay, self_check):
+    tests = [["Hips", "World", "y", "max", 1.2, 1.4, 0, 60]]
+    options = [] if self_check else ["--tests", json.dumps(tests)]
+    report = run_decisions(
+        tmp_path,
+        monkeypatch,
+        [
+            ("inspect.png", dict(action="accept", tests=tests if self_check else [])),
+            (
+                "inspect.png",
+                dict(action="patch", code="move(0,.3*pulse(25,6),0)", tests=tests),
+            ),
+            ("review.png", dict(action="reject")),
+        ],
+        *options,
+    )
+    assert report["repairs"] == 1
+    assert len(replay) == 2
+    assert report["status"] == "rejected"
+
+
+@pytest.mark.parametrize("repairs", [0, 2])
+def test_exhausted_first_decision_is_not_a_motion_rejection(
+    tmp_path, monkeypatch, replay, repairs
+):
+    report = run_decisions(
+        tmp_path,
+        monkeypatch,
+        [("inspect.png", dict(action="reject")) for _ in range(repairs + 1)],
+        "--repairs",
+        str(repairs),
+    )
+    assert report["status"] == "needs_review"
+    assert report["selected_round"] == 0 and not report["rounds"]
+    assert len(replay) == 1
+    plan = json.loads((tmp_path / "decision" / "plan.json").read_text())
+    assert plan["action"] == "budget" and "Repair budget exhausted" in plan["reason"]

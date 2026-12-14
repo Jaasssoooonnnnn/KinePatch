@@ -176,9 +176,9 @@ def infer(args):
         save(out / "plan.json", plan)
         status = "needs_review"
         accepted = None
-        if plan["action"] != "patch":
-            status = "baseline_accepted" if plan["action"] == "accept" else "rejected"
-        else:
+        if plan["action"] == "accept":
+            status = "baseline_accepted"
+        elif plan["action"] == "patch":
             limit = args.rounds if visual or case else 1
             for step in range(1, limit + 1):
                 folder = out / f"round-{step}"

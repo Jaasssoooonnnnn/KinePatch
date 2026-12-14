@@ -9,13 +9,15 @@ The model receives the same [principles and interface](../kinepatch/agent.py) fo
 ## Procedure
 
 1. Cache the noisy state and clean prediction at step 65. Complete an unedited reference run.
-2. Inspect the prediction and baseline. Accept, reject, or write one batch-wide tensor program. Validate the program and return bounded diagnostics on failure.
+2. Accept a displayed baseline only if it already satisfies the request and clears the visible checks. Otherwise write one batch-wide tensor program targeting a correctable gap. An early rejection triggers a repair request within the existing budget.
 3. Compute target rotations and root positions. Preserve the original noise residual, apply the targets on edited channels, and resume DDIM. Use the same checkpoint for each revision.
 4. Compare the draft, resumed result and baseline. Recheck the fixed criteria, inspect new evidence, then accept, revise or reject. Record failed attempts as well as the selected result.
 
 ## Preserving generated motion
 
-The controller edits a moving prediction. Keep its joint dynamics wherever possible. For timing and repetition, use moving intervals from the prediction. For spatial corrections, target the relevant joints around the failed events. If the source lacks a usable movement, reject the attempt and request another model prediction. A procedural reconstruction followed by denoising is ineligible as a successful edit.
+The controller edits a moving prediction. Keep its joint dynamics wherever possible. For timing and repetition, use moving intervals from the prediction. For spatial corrections, target the relevant joints around the failed events. Even when a major phase is missing, try a local correction before judging the resumed result. A procedural reconstruction followed by denoising is ineligible as a successful edit.
+
+Only a review after sampling can reject an edit. If the agent exhausts its repair budget before producing an executable patch, the run retains the baseline with `needs_review` and zero edit rounds. Count this as an unsuccessful run.
 
 The interpreter records per-sample diagnostics under `plan.preservation`. These are provisional screening thresholds for the research branch. They cannot establish how much of a result was caused by the model.
 
